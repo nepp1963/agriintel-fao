@@ -59,8 +59,37 @@ function ClickableMarker({ coords, onSelectCoords, monsoonName, rainProb, liveWi
     </Marker>
   );
 }
+
+function WindVectorOverlay({
+  pinned,
+  liveWind,
+}: {
+  pinned: [number, number];
+  liveWind: LiveWindData | null;
+}) {
+  if (!liveWind) return null;
+  // Wind is GOING toward (windDir + 180) deg; SVG arrow points UP (0 deg) by default
+  const blowToDeg = (liveWind.windDir + 180) % 360;
+  const sizePx = 38;
+
+  const icon = L.divIcon({
+    className: 'wind-pointer-arrow',
+    iconSize: [sizePx, sizePx],
+    iconAnchor: [sizePx / 2, -6],
+    html: `<div style="width:${sizePx}px;height:${sizePx}px;display:flex;align-items:center;justify-content:center;transform:rotate(${blowToDeg}deg);pointer-events:none;">
+      <svg width="24" height="32" viewBox="0 0 24 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <line x1="12" y1="28" x2="12" y2="6" stroke="#ef4444" stroke-width="3" stroke-linecap="round" />
+        <polyline points="5,13 12,5 19,13" stroke="#ef4444" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+      </svg>
+    </div>`,
+  });
+
+  return <Marker position={pinned} icon={icon} interactive={false} />;
+}
+
 export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModuleProps) {
   const [selectedMonsoon, setSelectedMonsoon] = useState<'southwest' | 'northeast'>('northeast');
+  const [showWindVectors, setShowWindVectors] = useState<boolean>(true);
   const defaultCenter: [number, number] = selectedRegion.includes('mindanao') ? [8.0, 125.0] : selectedRegion.includes('visayas') ? [10.5, 123.5] : [14.6, 121.0];
   const [pinnedCoords, setPinnedCoords] = useState<[number, number]>(defaultCenter);
   const [liveWind, setLiveWind] = useState<LiveWindData | null>(null);
@@ -198,7 +227,19 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
             <span className="text-[10px] text-sky-400 font-semibold uppercase tracking-wider">Monsoonal Downpour Analysis</span>
             <h3 className="text-sm font-bold text-slate-100 mt-0.5">Monsoon Rainfall Probability & Cyclonic Enhancement</h3>
           </div>
-          <div className="flex items-center gap-2 bg-slate-900 p-1 rounded-lg border border-slate-800">
+          <div className="flex flex-wrap items-center gap-2 bg-slate-900 p-1 rounded-lg border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowWindVectors((prev) => !prev)}
+              className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer border ${
+                showWindVectors
+                  ? 'bg-sky-950/90 border-sky-500 text-sky-300'
+                  : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Wind Vectors: {showWindVectors ? 'ON' : 'OFF'}
+            </button>
+
             <button onClick={() => setSelectedMonsoon('southwest')} className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer ${selectedMonsoon === 'southwest' ? 'bg-sky-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}>Southwest (Habagat)</button>
             <button onClick={() => setSelectedMonsoon('northeast')} className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer ${selectedMonsoon === 'northeast' ? 'bg-sky-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}>Northeast (Amihan)</button>
           </div>
@@ -217,6 +258,9 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
             <LayersControl.BaseLayer name="ESRI World Imagery (Satellite)"><TileLayer attribution='Tiles &copy; Esri' url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" /></LayersControl.BaseLayer>
           </LayersControl>
           <Polygon positions={parCoordinates} interactive={false} pathOptions={{ color: '#f43f5e', weight: 3, dashArray: '6, 6', fillColor: '#f43f5e', fillOpacity: 0.1 }} />
+          {showWindVectors && (
+            <WindVectorOverlay pinned={pinnedCoords} liveWind={liveWind} />
+          )}
           <ClickableMarker coords={pinnedCoords} onSelectCoords={setPinnedCoords} monsoonName={activeMonsoon.name} rainProb={activeRegionProbability} liveWind={liveWind} />
         </MapContainer>
       </div>
