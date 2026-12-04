@@ -168,7 +168,17 @@ export function getSeasonalMonsoonDefault(monthIndex = new Date().getMonth()): '
   return monthIndex >= 5 && monthIndex <= 9 ? 'southwest' : 'northeast';
 }
 
-function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModuleProps) {
+async function fetchWithTimeout(url: string, ms = 4500, init?: RequestInit): Promise<Response> {
+  const ctrl = new AbortController();
+  const id = window.setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    window.clearTimeout(id);
+  }
+}
+
+export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModuleProps) {
   const [selectedMonsoon, setSelectedMonsoon] = useState<'southwest' | 'northeast'>('northeast');
   const [showCountryWind, setShowCountryWind] = useState<boolean>(false);
   const [countryStations, setCountryStations] = useState<StationWind[]>([]);
@@ -178,7 +188,75 @@ function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModule
   const defaultCenter: [number, number] = selectedRegion.includes('mindanao') ? [8.0, 125.0] : selectedRegion.includes('visayas') ? [10.5, 123.5] : [14.6, 121.0];
   const [pinnedCoords, setPinnedCoords] = useState<[number, number]>(defaultCenter);
   const [liveWind, _setLiveWind] = useState<LiveWindData | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const [lat, lng] = pinnedCoords;
+    const fallbackDir = selectedMonsoon === 'southwest' ? 225 : 70;
+
+    const applyPinFallback = (label = 'Synoptic fallback') => {
+      if (!active) return;
+      _setLiveWind({
+        windSpeed: 18,
+        windGusts: 26,
+        windDir: fallbackDir,
+        pressure: 1012,
+        updatedAt: label,
+      });
+    };
+
+    const timer = window.setTimeout(async () => {
+      const q = `latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl&wind_speed_unit=kmh`;
+      try {
+        let resp = await fetchWithTimeout(`https://api.open-meteo.com/v1/forecast?${q}`);
+        let model = 'Open-Meteo';
+        if (!resp.ok) {
+          resp = await fetchWithTimeout(`https://api.open-meteo.com/v1/ecmwf?${q}`);
+          model = 'ECMWF';
+          if (!resp.ok) {
+            applyPinFallback(`Fallback (${resp.status})`);
+            return;
+          }
+        }
+        const data = await resp.json();
+        if (!active) return;
+        const cur = data?.current;
+        if (cur && cur.wind_speed_10m != null && cur.wind_direction_10m != null) {
+          _setLiveWind({
+            windSpeed: Math.round(Number(cur.wind_speed_10m)),
+            windGusts: Math.round(Number(cur.wind_gusts_10m ?? Number(cur.wind_speed_10m) * 1.35)),
+            windDir: Math.round(Number(cur.wind_direction_10m)),
+            pressure: Math.round(Number(cur.pressure_msl ?? 1012)),
+            updatedAt: `${model} live`,
+          });
+        } else {
+          applyPinFallback('Synoptic fallback');
+        }
+      } catch {
+        applyPinFallback('Synoptic fallback');
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [pinnedCoords, selectedMonsoon]);
+
   const [cycloneStatus, _setCycloneStatus] = useState<LiveCycloneStatus>({ insidePar: null, outsidePar: null, feedState: 'loading' });
+
+  useEffect(() => {
+    if (cycloneStatus.feedState !== 'loading') return;
+    const cycloneGuard = window.setTimeout(() => {
+      _setCycloneStatus((prev) =>
+        prev.feedState === 'loading'
+          ? { insidePar: null, outsidePar: null, feedState: 'fallback' }
+          : prev
+      );
+    }, 4500);
+    return () => window.clearTimeout(cycloneGuard);
+  }, [cycloneStatus.feedState]);
+
 
   useEffect(() => { setPinnedCoords(defaultCenter); }, [selectedRegion]);
 
@@ -210,11 +288,11 @@ function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModule
       const q = `latitude=${lats}&longitude=${lngs}&current=wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh`;
 
       try {
-        let resp = await fetch(`https://api.open-meteo.com/v1/forecast?${q}`);
+        let resp = await fetchWithTimeout(`https://api.open-meteo.com/v1/forecast?${q}`);
         let modelTag = 'Open-Meteo';
         if (!resp.ok) {
           const st1 = resp.status;
-          resp = await fetch(`https://api.open-meteo.com/v1/ecmwf?${q}`);
+          resp = await fetchWithTimeout(`https://api.open-meteo.com/v1/ecmwf?${q}`);
           modelTag = 'ECMWF';
           if (!resp.ok) {
             applyFallback(`HTTP ${st1}/${resp.status}`);
