@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   Chart as ChartJS,
   ArcElement,
@@ -45,7 +45,6 @@ export function IrrigationDashboard() {
   // Weather Parameters
   const [temp, setTemp] = useState<number | ''>(31.5);
   const [humidity, setHumidity] = useState<number | ''>(70);
-  const [windSpeed, setWindSpeed] = useState<number | ''>(2.2);
   const [solarRad, setSolarRad] = useState<number | ''>(21.0);
 
   // Crop & Soil Selectors
@@ -68,6 +67,8 @@ export function IrrigationDashboard() {
   // Solar & Battery Parameters
   const [peakSunHours, setPeakSunHours] = useState<number | ''>(5.2);
   const [safetyFactor, setSafetyFactor] = useState<number | ''>(1.3);
+
+  void humidity; void setPumpEfficiency; void setSafetyFactor;
   const [panelWattage, setPanelWattage] = useState<number>(350);
   const [systemVoltage, setSystemVoltage] = useState<number>(48); 
   const [batteryAutonomyRatio, setBatteryAutonomyRatio] = useState<number>(0.5);
@@ -414,7 +415,7 @@ export function IrrigationDashboard() {
                   activeTab === 'typhoon' ? `${activeTheme.primary} text-white shadow` : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                🌀 PAGASA Typhoon & PAR
+                🌀 Tropical Cyclone & Early Warning
               </button>
               <button
                 onClick={() => setActiveTab('watershed')}

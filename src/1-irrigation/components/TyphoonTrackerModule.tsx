@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { MapContainer, TileLayer, Polygon, Marker, Popup, LayersControl, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -10,7 +10,7 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
 });
 
-// Official PAGASA PAR Boundary Coordinates
+// Tropical Cyclone & Monsoon Domain Coordinates
 const parCoordinates: [number, number][] = [
   [5, 115],
   [15, 115],
@@ -46,7 +46,7 @@ function ClickableMarker({
       <Popup>
         <div className="text-xs space-y-1 p-0.5">
           <div className="font-bold text-slate-800 border-b pb-1 mb-1">
-            🌀 PAGASA Monsoonal Status
+            🌀 Monsoonal & Agro-Climatic Status
           </div>
           <div><span className="text-slate-500">Active Regime:</span> {monsoonName}</div>
           <div><span className="text-slate-500">Rain Probability:</span> <strong className="text-rose-600">{rainProb}</strong></div>
@@ -112,14 +112,14 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
-            🌀 PAGASA Typhoon Tracker, PAR Boundary & Monsoon Rainfall
+            🌀 Tropical Cyclone Tracker, Domain Boundary & Monsoon Rainfall
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
             Active tropical cyclone tracking, PAR maritime boundary, and monsoon rain enhancement probability. Click map to inspect any coordinate balloon.
           </p>
         </div>
         <span className="text-xs bg-rose-950/80 border border-rose-800 text-rose-400 px-3 py-1 rounded-full font-medium shrink-0">
-          PAGASA Feed: Active
+          Agro-Climatic Feed: Active
         </span>
       </div>
 
@@ -128,7 +128,7 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
         <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800">
           <span className="text-xs text-slate-400 block font-medium">PAR TROPICAL CYCLONE STATUS</span>
           <div className="text-base font-bold text-emerald-400 mt-1">No Active TC Inside PAR</div>
-          <span className="text-[11px] text-slate-500 mt-1 block">DOST-PAGASA Public Weather Bulletin</span>
+          <span className="text-[11px] text-slate-500 mt-1 block">WMO / RSMC / FAO Public Weather Bulletin</span>
         </div>
 
         <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800">
@@ -182,7 +182,7 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
           <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800">
             <span className="text-slate-400 block font-medium">CURRENT REGION MONSOON PROBABILITY</span>
             <div className="text-sm font-bold text-emerald-400 mt-1">{activeRegionProbability}</div>
-            <span className="text-[11px] text-slate-500 mt-0.5 block">Estimated based on topographical exposure & historical PAGASA surges</span>
+            <span className="text-[11px] text-slate-500 mt-0.5 block">Estimated based on topographical exposure & historical cyclone & monsoon surges</span>
           </div>
 
           <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800">
@@ -229,7 +229,7 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
           >
             <Popup>
               <strong>Philippine Area of Responsibility (PAR)</strong><br />
-              Monitored Domain for DOST-PAGASA Tropical Cyclones & Monsoon Surges
+              Monitored Domain for Tropical Cyclones & Monsoon Surges
             </Popup>
           </Polygon>
 

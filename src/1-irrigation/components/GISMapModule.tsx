@@ -1,4 +1,3 @@
-import React from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMapEvents, LayersControl } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -99,11 +98,28 @@ export function GISMapModule({
   onLocationSelect 
 }: GISMapModuleProps) {
   
-  const handleMapClick = (selectedLat: number, selectedLng: number) => {
-    const simulatedSlope = Number((Math.abs(Math.sin(selectedLat * selectedLng)) * 14).toFixed(1));
-    const simulatedElevation = Math.round(Math.abs(Math.cos(selectedLat)) * 350 + 20);
+  const handleMapClick = async (selectedLat: number, selectedLng: number) => {
+    const fallbackSlope = Number((Math.abs(Math.sin(selectedLat * selectedLng)) * 14).toFixed(1));
+    const fallbackElevation = Math.round(Math.abs(Math.cos(selectedLat)) * 350 + 20);
 
-    onLocationSelect(selectedLat, selectedLng, simulatedSlope, simulatedElevation);
+    try {
+      const res = await fetch(
+        `https://api.open-meteo.com/v1/elevation?latitude=${selectedLat.toFixed(6)}&longitude=${selectedLng.toFixed(6)}`
+      );
+      if (!res.ok) throw new Error('Elevation fetch failed');
+      const data = await res.json();
+      const rawElev = Array.isArray(data?.elevation) ? Number(data.elevation[0]) : Number(data?.elevation);
+
+      if (!Number.isFinite(rawElev) || rawElev <= 0) {
+        onLocationSelect(selectedLat, selectedLng, 0, 0);
+        return;
+      }
+
+      const elevMeters = Math.round(rawElev);
+      onLocationSelect(selectedLat, selectedLng, fallbackSlope, elevMeters);
+    } catch {
+      onLocationSelect(selectedLat, selectedLng, fallbackSlope, fallbackElevation);
+    }
   };
 
   const rainInfo = getDailyRainfallProbability(lat, lng);
@@ -162,13 +178,17 @@ export function GISMapModule({
         </div>
         <div>
           <span className="text-slate-400 block font-medium">DEM EXTRACTED SLOPE</span>
-          <div className={`text-sm font-bold mt-0.5 ${extractedSlope > 8 ? 'text-amber-400' : 'text-emerald-400'}`}>
-            {extractedSlope}% {extractedSlope > 8 ? '(High Slope)' : '(Gentle)'}
+          <div className={`text-sm font-bold mt-0.5 ${extractedElevation <= 0 ? 'text-sky-400' : extractedSlope > 8 ? 'text-amber-400' : 'text-emerald-400'}`}>
+            {extractedElevation <= 0
+              ? '0% (Offshore / N/A)'
+              : `${extractedSlope}% ${extractedSlope > 8 ? '(High Slope)' : '(Gentle)'}`}
           </div>
         </div>
         <div>
           <span className="text-slate-400 block font-medium">EST. ELEVATION LIFT</span>
-          <div className="text-sm font-bold text-emerald-400 mt-0.5">{extractedElevation} m MASL</div>
+          <div className={`text-sm font-bold mt-0.5 ${extractedElevation <= 0 ? 'text-sky-400' : 'text-emerald-400'}`}>
+            {extractedElevation <= 0 ? '0 m MASL (Offshore)' : `${extractedElevation} m MASL`}
+          </div>
         </div>
         <div>
           <span className="text-slate-400 block font-medium">DAILY RAIN PROBABILITY</span>
