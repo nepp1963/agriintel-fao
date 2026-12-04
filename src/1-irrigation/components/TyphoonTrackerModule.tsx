@@ -60,6 +60,51 @@ function ClickableMarker({ coords, onSelectCoords, monsoonName, rainProb, liveWi
   );
 }
 
+interface StationWind {
+  id: string;
+  label: string;
+  lat: number;
+  lng: number;
+  windSpeed: number;
+  windDir: number;
+}
+
+function buildCountryGrid(): { id: string; label: string; lat: number; lng: number }[] {
+  const pts: { id: string; label: string; lat: number; lng: number }[] = [];
+  let idx = 0;
+  for (let lat = 5.0; lat <= 21.5; lat += 1.25) {
+    for (let lng = 117.0; lng <= 127.0; lng += 1.25) {
+      if (lat > 19.0 && lng < 120.0) continue;
+      if (lat < 9.0 && lng < 118.5) continue;
+      if (lat > 13.0 && lat < 18.0 && lng > 124.5) continue;
+      pts.push({
+        id: `g_${idx++}`,
+        label: `${lat.toFixed(2)}N, ${lng.toFixed(2)}E`,
+        lat: Number(lat.toFixed(2)),
+        lng: Number(lng.toFixed(2)),
+      });
+    }
+  }
+  return pts;
+}
+
+const COUNTRY_STATIONS = buildCountryGrid();
+
+function makeRedArrowIcon(windFromDeg: number, sizePx = 30, opacity = 0.95, thin = false) {
+  const blowToDeg = (windFromDeg + 180) % 360;
+  const sw = thin ? '2.2' : '3.2';
+  const w = thin ? 18 : 22;
+  const h = thin ? 24 : 28;
+  const color = thin ? '#dc2626' : '#ef4444';
+  const shadow = 'drop-shadow(0 0 1.5px rgba(255,255,255,0.92))';
+  return L.divIcon({
+    className: 'wind-pointer-arrow',
+    iconSize: [sizePx, sizePx],
+    iconAnchor: [sizePx / 2, sizePx / 2],
+    html: `<div style="width:${sizePx}px;height:${sizePx}px;opacity:${opacity};display:flex;align-items:center;justify-content:center;transform:rotate(${blowToDeg}deg);filter:${shadow};pointer-events:none;"><svg width="${w}" height="${h}" viewBox="0 0 24 32" fill="none"><line x1="12" y1="29" x2="12" y2="5" stroke="${color}" stroke-width="${sw}" stroke-linecap="round"/><polyline points="6,12 12,4 18,12" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></div>`,
+  });
+}
+
 function WindVectorOverlay({
   pinned,
   liveWind,
@@ -68,34 +113,66 @@ function WindVectorOverlay({
   liveWind: LiveWindData | null;
 }) {
   if (!liveWind) return null;
-  // Wind is GOING toward (windDir + 180) deg; SVG arrow points UP (0 deg) by default
-  const blowToDeg = (liveWind.windDir + 180) % 360;
-  const sizePx = 38;
-
-  const icon = L.divIcon({
-    className: 'wind-pointer-arrow',
-    iconSize: [sizePx, sizePx],
-    iconAnchor: [sizePx / 2, -6],
-    html: `<div style="width:${sizePx}px;height:${sizePx}px;display:flex;align-items:center;justify-content:center;transform:rotate(${blowToDeg}deg);pointer-events:none;">
-      <svg width="24" height="32" viewBox="0 0 24 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <line x1="12" y1="28" x2="12" y2="6" stroke="#ef4444" stroke-width="3" stroke-linecap="round" />
-        <polyline points="5,13 12,5 19,13" stroke="#ef4444" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-      </svg>
-    </div>`,
-  });
-
+  const icon = makeRedArrowIcon(liveWind.windDir, 36, 1);
   return <Marker position={pinned} icon={icon} interactive={false} />;
+}
+
+function CountryWindOverlay({ stations }: { stations: StationWind[] }) {
+  return (
+    <>
+      {stations.map((st) => (
+        <Marker
+          key={st.id}
+          position={[st.lat, st.lng]}
+          icon={makeRedArrowIcon(st.windDir, 24, 0.96, true)}
+          interactive={false}
+        />
+      ))}
+    </>
+  );
 }
 
 export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModuleProps) {
   const [selectedMonsoon, setSelectedMonsoon] = useState<'southwest' | 'northeast'>('northeast');
   const [showWindVectors, setShowWindVectors] = useState<boolean>(true);
+  const [showCountryWind, setShowCountryWind] = useState<boolean>(false);
+  const [countryStations, setCountryStations] = useState<StationWind[]>([]);
   const defaultCenter: [number, number] = selectedRegion.includes('mindanao') ? [8.0, 125.0] : selectedRegion.includes('visayas') ? [10.5, 123.5] : [14.6, 121.0];
   const [pinnedCoords, setPinnedCoords] = useState<[number, number]>(defaultCenter);
   const [liveWind, setLiveWind] = useState<LiveWindData | null>(null);
   const [cycloneStatus, setCycloneStatus] = useState<LiveCycloneStatus>({ insidePar: null, outsidePar: null, feedState: 'loading' });
 
   useEffect(() => { setPinnedCoords(defaultCenter); }, [selectedRegion]);
+
+  useEffect(() => {
+    if (!showCountryWind) return;
+    let active = true;
+    const dir0 = liveWind?.windDir ?? (selectedMonsoon === 'northeast' ? 55 : 225);
+    const spd0 = liveWind?.windSpeed ?? 14;
+    setCountryStations(
+      COUNTRY_STATIONS.map((st, i) => ({
+        ...st,
+        windSpeed: spd0,
+        windDir: (dir0 + ((i % 5) - 2) * 4 + 360) % 360,
+      }))
+    );
+    const u = (c: typeof COUNTRY_STATIONS) =>
+      `https://api.open-meteo.com/v1/forecast?latitude=${c.map(x=>x.lat).join(',')}&longitude=${c.map(x=>x.lng).join(',')}&current=wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh`;
+    const chunks = [0, 40, 80].map((k) => COUNTRY_STATIONS.slice(k, k + 40)).filter((c) => c.length);
+    Promise.all(
+      chunks.map((c) =>
+        fetch(u(c)).then((r) => (r.ok ? r.json() : [])).then((d) => {
+          const arr = Array.isArray(d) ? d : d?.current ? [d] : [];
+          return c.map((st, i) => ({
+            ...st,
+            windSpeed: Math.round(Number(arr[i]?.current?.wind_speed_10m ?? spd0)),
+            windDir: Math.round(Number(arr[i]?.current?.wind_direction_10m ?? dir0)),
+          }));
+        }).catch(() => c.map((st) => ({ ...st, windSpeed: spd0, windDir: dir0 })))
+      )
+    ).then((res) => { if (active) setCountryStations(res.flat()); });
+    return () => { active = false; };
+  }, [showCountryWind, selectedMonsoon]);
 
   useEffect(() => {
     let active = true;
@@ -239,6 +316,18 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
             >
               Wind Vectors: {showWindVectors ? 'ON' : 'OFF'}
             </button>
+            <button
+              type="button"
+              onClick={() => setShowCountryWind((prev) => !prev)}
+              className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer border ${
+                showCountryWind
+                  ? 'bg-rose-950/90 border-rose-500 text-rose-300'
+                  : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Country Wind: {showCountryWind ? `ON (${countryStations.length})` : 'OFF'}
+            </button>
+
 
             <button onClick={() => setSelectedMonsoon('southwest')} className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer ${selectedMonsoon === 'southwest' ? 'bg-sky-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}>Southwest (Habagat)</button>
             <button onClick={() => setSelectedMonsoon('northeast')} className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer ${selectedMonsoon === 'northeast' ? 'bg-sky-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}>Northeast (Amihan)</button>
@@ -260,6 +349,9 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
           <Polygon positions={parCoordinates} interactive={false} pathOptions={{ color: '#f43f5e', weight: 3, dashArray: '6, 6', fillColor: '#f43f5e', fillOpacity: 0.1 }} />
           {showWindVectors && (
             <WindVectorOverlay pinned={pinnedCoords} liveWind={liveWind} />
+          )}
+          {showCountryWind && countryStations.length > 0 && (
+            <CountryWindOverlay stations={countryStations} />
           )}
           <ClickableMarker coords={pinnedCoords} onSelectCoords={setPinnedCoords} monsoonName={activeMonsoon.name} rainProb={activeRegionProbability} liveWind={liveWind} />
         </MapContainer>
