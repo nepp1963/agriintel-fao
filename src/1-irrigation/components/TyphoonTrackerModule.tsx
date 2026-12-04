@@ -24,19 +24,7 @@ function degToCompass(deg: number): string {
   return dirs[Math.round(deg / 22.5) % 16];
 }
 
-function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
-  return Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
-}
 
-function isInsidePar(lat: number, lon: number): boolean {
-  if (lat < 5 || lat > 25 || lon < 115 || lon > 135) return false;
-  if (lat > 15 && lon < 120 && lat > 15 + ((lon - 115) / 5) * 6) return false;
-  return true;
-}
 
 function ClickableMarker({ coords, onSelectCoords, monsoonName, rainProb, liveWind }: {
   coords: [number, number]; onSelectCoords: (next: [number, number]) => void;
@@ -105,16 +93,31 @@ function makeRedArrowIcon(windFromDeg: number, sizePx = 30, opacity = 0.95, thin
   });
 }
 
-function WindVectorOverlay({
-  pinned,
-  liveWind,
-}: {
-  pinned: [number, number];
-  liveWind: LiveWindData | null;
-}) {
-  if (!liveWind) return null;
-  const icon = makeRedArrowIcon(liveWind.windDir, 36, 1);
-  return <Marker position={pinned} icon={icon} interactive={false} />;
+function buildZoomSubGrid(
+  zoom: number,
+  bounds: { south: number; west: number; north: number; east: number } | null
+): { id: string; label: string; lat: number; lng: number }[] {
+  if (!bounds || zoom <= 7) return COUNTRY_STATIONS;
+  // Moderate density at regional zoom (8-10), sparse & honest at street zoom (11+)
+  const cols = zoom >= 11 ? 4 : zoom >= 9 ? 7 : 6;
+  const rows = zoom >= 11 ? 3 : zoom >= 9 ? 5 : 5;
+  const latSpan = bounds.north - bounds.south;
+  const lngSpan = bounds.east - bounds.west;
+  const pts: { id: string; label: string; lat: number; lng: number }[] = [];
+  let idx = 0;
+  for (let r = 0; r < rows; r++) {
+    const lat = bounds.south + ((r + 0.5) / rows) * latSpan;
+    for (let c = 0; c < cols; c++) {
+      const lng = bounds.west + ((c + 0.5) / cols) * lngSpan;
+      pts.push({
+        id: `z_${idx++}`,
+        label: `${lat.toFixed(2)}N, ${lng.toFixed(2)}E`,
+        lat: Number(lat.toFixed(3)),
+        lng: Number(lng.toFixed(3)),
+      });
+    }
+  }
+  return pts;
 }
 
 function CountryWindOverlay({ stations }: { stations: StationWind[] }) {
@@ -132,99 +135,145 @@ function CountryWindOverlay({ stations }: { stations: StationWind[] }) {
   );
 }
 
-export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModuleProps) {
+function MapZoomTracker({
+  onViewportChange,
+}: {
+  onViewportChange: (z: number, b: { south: number; west: number; north: number; east: number }) => void;
+}) {
+  const map = useMapEvents({
+    moveend: () => {
+      const b = map.getBounds();
+      onViewportChange(map.getZoom(), {
+        south: b.getSouth(),
+        west: b.getWest(),
+        north: b.getNorth(),
+        east: b.getEast(),
+      });
+    },
+    zoomend: () => {
+      const b = map.getBounds();
+      onViewportChange(map.getZoom(), {
+        south: b.getSouth(),
+        west: b.getWest(),
+        north: b.getNorth(),
+        east: b.getEast(),
+      });
+    },
+  });
+  return null;
+}
+
+export function getSeasonalMonsoonDefault(monthIndex = new Date().getMonth()): 'northeast' | 'southwest' {
+  // June (5) through October (9) leans Southwest (Habagat); Nov-May leans Northeast (Amihan)
+  return monthIndex >= 5 && monthIndex <= 9 ? 'southwest' : 'northeast';
+}
+
+function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTrackerModuleProps) {
   const [selectedMonsoon, setSelectedMonsoon] = useState<'southwest' | 'northeast'>('northeast');
-  const [showWindVectors, setShowWindVectors] = useState<boolean>(true);
   const [showCountryWind, setShowCountryWind] = useState<boolean>(false);
   const [countryStations, setCountryStations] = useState<StationWind[]>([]);
+  const [windSource, setWindSource] = useState<string>('FALLBACK: Init');
+  const [mapZoom, setMapZoom] = useState<number>(6);
+  const [mapBounds, setMapBounds] = useState<{ south: number; west: number; north: number; east: number } | null>(null);
   const defaultCenter: [number, number] = selectedRegion.includes('mindanao') ? [8.0, 125.0] : selectedRegion.includes('visayas') ? [10.5, 123.5] : [14.6, 121.0];
   const [pinnedCoords, setPinnedCoords] = useState<[number, number]>(defaultCenter);
-  const [liveWind, setLiveWind] = useState<LiveWindData | null>(null);
-  const [cycloneStatus, setCycloneStatus] = useState<LiveCycloneStatus>({ insidePar: null, outsidePar: null, feedState: 'loading' });
+  const [liveWind, _setLiveWind] = useState<LiveWindData | null>(null);
+  const [cycloneStatus, _setCycloneStatus] = useState<LiveCycloneStatus>({ insidePar: null, outsidePar: null, feedState: 'loading' });
 
   useEffect(() => { setPinnedCoords(defaultCenter); }, [selectedRegion]);
 
   useEffect(() => {
     if (!showCountryWind) return;
     let active = true;
-    const dir0 = liveWind?.windDir ?? (selectedMonsoon === 'northeast' ? 55 : 225);
-    const spd0 = liveWind?.windSpeed ?? 14;
-    setCountryStations(
-      COUNTRY_STATIONS.map((st, i) => ({
-        ...st,
-        windSpeed: spd0,
-        windDir: (dir0 + ((i % 5) - 2) * 4 + 360) % 360,
-      }))
-    );
-    const u = (c: typeof COUNTRY_STATIONS) =>
-      `https://api.open-meteo.com/v1/forecast?latitude=${c.map(x=>x.lat).join(',')}&longitude=${c.map(x=>x.lng).join(',')}&current=wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh`;
-    const chunks = [0, 40, 80].map((k) => COUNTRY_STATIONS.slice(k, k + 40)).filter((c) => c.length);
-    Promise.all(
-      chunks.map((c) =>
-        fetch(u(c)).then((r) => (r.ok ? r.json() : [])).then((d) => {
-          const arr = Array.isArray(d) ? d : d?.current ? [d] : [];
-          return c.map((st, i) => ({
-            ...st,
-            windSpeed: Math.round(Number(arr[i]?.current?.wind_speed_10m ?? spd0)),
-            windDir: Math.round(Number(arr[i]?.current?.wind_direction_10m ?? dir0)),
-          }));
-        }).catch(() => c.map((st) => ({ ...st, windSpeed: spd0, windDir: dir0 })))
-      )
-    ).then((res) => { if (active) setCountryStations(res.flat()); });
-    return () => { active = false; };
-  }, [showCountryWind, selectedMonsoon]);
+    const grid = buildZoomSubGrid(mapZoom, mapBounds);
 
-  useEffect(() => {
-    let active = true;
-    const [lat, lng] = pinnedCoords;
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m,surface_pressure&wind_speed_unit=kmh`;
-    fetch(url)
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Wind fetch failed'))))
-      .then((data) => {
-        if (!active || !data?.current) return;
-        setLiveWind({
-          windSpeed: Math.round(Number(data.current.wind_speed_10m ?? 0)),
-          windGusts: Math.round(Number(data.current.wind_gusts_10m ?? 0)),
-          windDir: Math.round(Number(data.current.wind_direction_10m ?? 0)),
-          pressure: Math.round(Number(data.current.surface_pressure ?? 1013)),
-          updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        });
-      })
-      .catch(() => { if (active) setLiveWind(null); });
-    return () => { active = false; };
-  }, [pinnedCoords]);
+    const fallbackWind = (lat: number, lng: number) => {
+      if (selectedMonsoon === 'southwest') {
+        const dir = 215 + (15 - lat) * 2.2 + (lng - 121) * 1.5;
+        return { windSpeed: 18, windDir: Math.round((dir + 360) % 360) };
+      }
+      const dir = 68 + Math.max(0, lat - 12) * 5.5 - Math.max(0, 11 - lat) * 6.0 + (lng - 121) * 1.8;
+      return { windSpeed: 18, windDir: Math.round((dir + 360) % 360) };
+    };
 
-  useEffect(() => {
-    let active = true;
-    fetch('https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=TC')
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('GDACS fetch failed'))))
-      .then((data) => {
-        if (!active) return;
-        const features = Array.isArray(data?.features) ? data.features : [];
-        const nowMs = Date.now();
-        const activeFeatures = features.filter((f: any) => {
-          const props = f?.properties || {};
-          const toDate = props.todate ? Date.parse(props.todate) : nowMs;
-          return String(props.iscurrent ?? 'true').toLowerCase() === 'true' && nowMs - toDate < 36 * 3600 * 1000;
-        });
-        let inside: CycloneItem | null = null;
-        let outside: CycloneItem | null = null;
-        for (const f of activeFeatures) {
-          const coords = f?.geometry?.coordinates;
-          const props = f?.properties || {};
-          if (!Array.isArray(coords) || coords.length < 2) continue;
-          const lon = Number(coords[0]);
-          const lat = Number(coords[1]);
-          const name = `${props.name || props.eventname || 'Active TC'}${props.alertlevel ? ` (${props.alertlevel})` : ''}`;
-          const detail = `${haversineKm(pinnedCoords[0], pinnedCoords[1], lat, lon).toLocaleString()} km (${lat.toFixed(1)}°N, ${lon.toFixed(1)}°E)`;
-          if (isInsidePar(lat, lon)) inside = { name, detail };
-          else if (lat >= 0 && lat <= 35 && lon >= 105 && lon <= 155 && !outside) outside = { name, detail };
+    const applyFallback = (reason: string) => {
+      if (!active) return;
+      setWindSource(`FALLBACK: ${reason}`);
+      setCountryStations(grid.map((st) => ({ ...st, ...fallbackWind(st.lat, st.lng) })));
+    };
+
+    const timer = window.setTimeout(async () => {
+      const stride = Math.max(1, Math.ceil(grid.length / 6));
+      const anchors = grid.filter((_, i) => i % stride === 0).slice(0, 6);
+      const lats = anchors.map((x) => x.lat).join(',');
+      const lngs = anchors.map((x) => x.lng).join(',');
+      const q = `latitude=${lats}&longitude=${lngs}&current=wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh`;
+
+      try {
+        let resp = await fetch(`https://api.open-meteo.com/v1/forecast?${q}`);
+        let modelTag = 'Open-Meteo';
+        if (!resp.ok) {
+          const st1 = resp.status;
+          resp = await fetch(`https://api.open-meteo.com/v1/ecmwf?${q}`);
+          modelTag = 'ECMWF';
+          if (!resp.ok) {
+            applyFallback(`HTTP ${st1}/${resp.status}`);
+            return;
+          }
         }
-        setCycloneStatus({ insidePar: inside, outsidePar: outside, feedState: 'live' });
-      })
-      .catch(() => { if (active) setCycloneStatus({ insidePar: null, outsidePar: null, feedState: 'fallback' }); });
-    return () => { active = false; };
-  }, [pinnedCoords]);
+        const d = await resp.json();
+        if (!active) return;
+        const arr = Array.isArray(d) ? d : d?.current ? [d] : [];
+        const liveAnchors = anchors
+          .map((a, i) => ({
+            lat: a.lat,
+            lng: a.lng,
+            speed: arr[i]?.current?.wind_speed_10m,
+            dir: arr[i]?.current?.wind_direction_10m,
+          }))
+          .filter((a) => a.speed != null && a.dir != null);
+
+        if (liveAnchors.length < 2) {
+          applyFallback(`Empty (${arr.length}/${anchors.length})`);
+          return;
+        }
+
+        setWindSource(`LIVE: ${modelTag} (${liveAnchors.length} pts)`);
+        setCountryStations(
+          grid.map((st) => {
+            let wSum = 0;
+            let uSum = 0;
+            let vSum = 0;
+            let sSum = 0;
+            for (const a of liveAnchors) {
+              const d2 = (st.lat - a.lat) ** 2 + (st.lng - a.lng) ** 2 + 0.01;
+              const w = 1 / d2;
+              const rad = (Number(a.dir) * Math.PI) / 180;
+              uSum += w * Math.sin(rad);
+              vSum += w * Math.cos(rad);
+              sSum += w * Number(a.speed);
+              wSum += w;
+            }
+            const interpDir = (Math.atan2(uSum / wSum, vSum / wSum) * 180) / Math.PI;
+            return {
+              ...st,
+              windSpeed: Math.round(sSum / wSum),
+              windDir: Math.round((interpDir + 360) % 360),
+            };
+          })
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.slice(0, 24) : 'Network';
+        applyFallback(msg);
+      }
+    }, 350);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [showCountryWind, selectedMonsoon, mapZoom, mapBounds]);
+
   const monsoonData = {
     southwest: {
       name: "Southwest Monsoon (Habagat)",
@@ -305,18 +354,7 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
             <h3 className="text-sm font-bold text-slate-100 mt-0.5">Monsoon Rainfall Probability & Cyclonic Enhancement</h3>
           </div>
           <div className="flex flex-wrap items-center gap-2 bg-slate-900 p-1 rounded-lg border border-slate-800">
-            <button
-              type="button"
-              onClick={() => setShowWindVectors((prev) => !prev)}
-              className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer border ${
-                showWindVectors
-                  ? 'bg-sky-950/90 border-sky-500 text-sky-300'
-                  : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Wind Vectors: {showWindVectors ? 'ON' : 'OFF'}
-            </button>
-            <button
+<button
               type="button"
               onClick={() => setShowCountryWind((prev) => !prev)}
               className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer border ${
@@ -327,6 +365,17 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
             >
               Country Wind: {showCountryWind ? `ON (${countryStations.length})` : 'OFF'}
             </button>
+            {showCountryWind && (
+              <span
+                className={`px-2 py-1 rounded text-[11px] font-semibold border ${
+                  windSource.startsWith('LIVE:')
+                    ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
+                    : 'bg-amber-950/80 border-amber-500/50 text-amber-300'
+                }`}
+              >
+                {windSource.startsWith('LIVE:') ? 'LIVE: Open-Meteo' : 'SYNOPTIC FALLBACK'}
+              </span>
+            )}
 
 
             <button onClick={() => setSelectedMonsoon('southwest')} className={`text-xs px-3 py-1 rounded font-medium transition-all cursor-pointer ${selectedMonsoon === 'southwest' ? 'bg-sky-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}>Southwest (Habagat)</button>
@@ -343,13 +392,11 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
       <div className="w-full rounded-lg overflow-hidden border border-slate-800 relative z-0" style={{ height: '420px' }}>
         <MapContainer center={defaultCenter} zoom={6} scrollWheelZoom={true} style={{ height: '100%', width: '100%' }}>
           <LayersControl position="topright">
-            <LayersControl.BaseLayer checked name="OpenStreetMap (Streets)"><TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /></LayersControl.BaseLayer>
+            <LayersControl.BaseLayer checked name="OpenStreetMap (Streets)"><MapZoomTracker onViewportChange={(z, b) => { setMapZoom(z); setMapBounds(b); }} />
+          <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /></LayersControl.BaseLayer>
             <LayersControl.BaseLayer name="ESRI World Imagery (Satellite)"><TileLayer attribution='Tiles &copy; Esri' url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" /></LayersControl.BaseLayer>
           </LayersControl>
           <Polygon positions={parCoordinates} interactive={false} pathOptions={{ color: '#f43f5e', weight: 3, dashArray: '6, 6', fillColor: '#f43f5e', fillOpacity: 0.1 }} />
-          {showWindVectors && (
-            <WindVectorOverlay pinned={pinnedCoords} liveWind={liveWind} />
-          )}
           {showCountryWind && countryStations.length > 0 && (
             <CountryWindOverlay stations={countryStations} />
           )}
@@ -357,6 +404,19 @@ export function TyphoonTrackerModule({ selectedRegion = 'luzon' }: TyphoonTracke
         </MapContainer>
       </div>
       <div className="text-center text-[11px] text-slate-500">Click anywhere inside the PAR map to pin a coordinate and query live surface wind & monsoonal rainfall status.</div>
+      <div className="mt-2 px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <span>
+          Regional wind arrows reflect broad synoptic/model airflow ({windSource}) for general planning—verify local conditions &amp; official advisories.
+        </span>
+        <a
+          href="https://www.pagasa.dost.gov.ph/climate/climate-prediction/10-day-climate-forecast"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-sky-400 hover:text-sky-300 underline underline-offset-2 shrink-0"
+        >
+          PAGASA 10-Day Forecast
+        </a>
+      </div>
     </div>
   );
 }
