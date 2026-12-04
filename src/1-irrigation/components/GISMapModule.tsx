@@ -102,21 +102,57 @@ export function GISMapModule({
     const fallbackSlope = Number((Math.abs(Math.sin(selectedLat * selectedLng)) * 14).toFixed(1));
     const fallbackElevation = Math.round(Math.abs(Math.cos(selectedLat)) * 350 + 20);
 
+    // Sample ~15m cardinal offsets in one batch request for localized terrain sensitivity
+    const stepMeters = 15;
+    const dLat = stepMeters / 111320;
+    const dLng = stepMeters / (111320 * Math.max(0.1, Math.cos((selectedLat * Math.PI) / 180)));
+
+    const lats = [
+      selectedLat,
+      selectedLat + dLat,
+      selectedLat - dLat,
+      selectedLat,
+      selectedLat,
+    ].map((v) => v.toFixed(6)).join(',');
+
+    const lngs = [
+      selectedLng,
+      selectedLng,
+      selectedLng,
+      selectedLng + dLng,
+      selectedLng - dLng,
+    ].map((v) => v.toFixed(6)).join(',');
+
     try {
       const res = await fetch(
-        `https://api.open-meteo.com/v1/elevation?latitude=${selectedLat.toFixed(6)}&longitude=${selectedLng.toFixed(6)}`
+        `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`
       );
       if (!res.ok) throw new Error('Elevation fetch failed');
       const data = await res.json();
-      const rawElev = Array.isArray(data?.elevation) ? Number(data.elevation[0]) : Number(data?.elevation);
+      const elevations = Array.isArray(data?.elevation) ? data.elevation.map(Number) : [];
+      const centerElev = elevations[0];
 
-      if (!Number.isFinite(rawElev) || rawElev <= 0) {
+      if (!Number.isFinite(centerElev) || centerElev <= 0) {
         onLocationSelect(selectedLat, selectedLng, 0, 0);
         return;
       }
 
-      const elevMeters = Math.round(rawElev);
-      onLocationSelect(selectedLat, selectedLng, fallbackSlope, elevMeters);
+      const elevN = Number.isFinite(elevations[1]) ? elevations[1] : centerElev;
+      const elevS = Number.isFinite(elevations[2]) ? elevations[2] : centerElev;
+      const elevE = Number.isFinite(elevations[3]) ? elevations[3] : centerElev;
+      const elevW = Number.isFinite(elevations[4]) ? elevations[4] : centerElev;
+
+      // Steepest cardinal slope across center-to-neighbor offsets
+      const maxDeltaElev = Math.max(
+        Math.abs(elevN - centerElev),
+        Math.abs(elevS - centerElev),
+        Math.abs(elevE - centerElev),
+        Math.abs(elevW - centerElev)
+      );
+      const computedSlope = Number(((maxDeltaElev / stepMeters) * 100).toFixed(1));
+
+      const elevMeters = Math.round(centerElev);
+      onLocationSelect(selectedLat, selectedLng, computedSlope, elevMeters);
     } catch {
       onLocationSelect(selectedLat, selectedLng, fallbackSlope, fallbackElevation);
     }
